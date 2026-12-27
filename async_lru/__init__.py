@@ -308,9 +308,6 @@ class _LRUCacheWrapper(Generic[_R]):
         coro = self.__wrapped__(*fn_args, **fn_kwargs)
         task: asyncio.Task[_R] = loop.create_task(coro)
         cache_item = _CacheItem(task, None, 1)
-        self.__pending_tasks[task] = cache_item
-        task.add_done_callback(partial(self._task_done_callback, key))
-
         self.__cache[key] = cache_item
 
         if self.__maxsize is not None and len(self.__cache) > self.__maxsize:
@@ -318,6 +315,14 @@ class _LRUCacheWrapper(Generic[_R]):
             dropped_cache_item.cancel()
 
         self._cache_miss(key)
+
+        if task.done():
+            # Eager tasks can finish in create_task(). A scheduled callback
+            # would leave a failed task visible to an immediate retry.
+            self._task_done_callback(key, task)
+        else:
+            self.__pending_tasks[task] = cache_item
+            task.add_done_callback(partial(self._task_done_callback, key))
 
         return await self._shield_and_handle_cancelled_error(cache_item, key)
 

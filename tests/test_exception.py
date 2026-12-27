@@ -29,6 +29,38 @@ async def test_alru_exception(check_lru: Callable[..., None]) -> None:
     check_lru(coro, hits=2, misses=2, cache=0, tasks=0)
 
 
+@pytest.mark.parametrize("error", [ValueError, asyncio.CancelledError])
+async def test_retry_after_eager_failure(
+    error: type[BaseException], check_lru: Callable[..., None]
+) -> None:
+    if sys.version_info < (3, 12):
+        pytest.skip("Eager task execution requires Python 3.12")
+
+    calls = 0
+
+    @alru_cache()
+    async def coro() -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise error
+        return calls
+
+    loop = asyncio.get_running_loop()
+    factory = loop.get_task_factory()
+    loop.set_task_factory(asyncio.eager_task_factory)
+    try:
+        with pytest.raises(error):
+            await coro()
+
+        # Retry before the loop can run any scheduled done callbacks.
+        assert await coro() == 2
+        assert await coro() == 2
+        check_lru(coro, hits=1, misses=2, cache=1, tasks=0)
+    finally:
+        loop.set_task_factory(factory)
+
+
 @pytest.mark.xfail(
     reason="Memory leak is not fixed for PyPy",
     condition=sys.implementation.name == "pypy",
